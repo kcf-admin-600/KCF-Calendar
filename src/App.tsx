@@ -351,6 +351,27 @@ export default function App() {
     return unsubscribe;
   }, [isAdmin, userRole]);
 
+  // Auto-reconcile legacy duplicate Owner documents so strictly one Owner (kokomochristianfellowship@gmail.com) exists
+  const reconciledOwnerIdsRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (!isAdmin || userRole !== 'owner' || !user || !isBootstrappedOwnerEmail(user.email)) return;
+    const duplicateOwners = admins.filter(
+      (a: any) => a.id !== user.uid && a.role === 'owner' && !reconciledOwnerIdsRef.current.has(a.id)
+    );
+    if (duplicateOwners.length === 0) return;
+
+    duplicateOwners.forEach(async (dup: any) => {
+      reconciledOwnerIdsRef.current.add(dup.id);
+      try {
+        await updateDoc(doc(db, 'admins', dup.id), { role: 'admin' });
+        addToast(`Updated ${dup.email || 'user'} to Admin so kokomochristianfellowship@gmail.com is the sole Owner.`, 'info');
+      } catch (err) {
+        reconciledOwnerIdsRef.current.delete(dup.id);
+        console.error('Failed to demote duplicate owner:', err);
+      }
+    });
+  }, [isAdmin, userRole, user, admins]);
+
   // Toast trigger helper
   const addToast = (title: string, type: 'success' | 'error' | 'info' = 'success') => {
     const id = Date.now().toString();
@@ -3490,7 +3511,8 @@ function AdminDashboardView({
       return;
     }
     const targetAdmin = admins.find((a: any) => a.id === uid);
-    if (targetAdmin?.role === 'owner') {
+    const canOverrideDuplicateOwner = userRole === 'owner' && isBootstrappedOwnerEmail(user.email);
+    if (targetAdmin?.role === 'owner' && !canOverrideDuplicateOwner) {
       addToast("The Owner account is protected and cannot be removed.", "error");
       return;
     }
@@ -3581,7 +3603,8 @@ function AdminDashboardView({
       addToast("Only Admins and the Owner can edit user permissions.", "error");
       return;
     }
-    if (!targetUser || targetUser.role === 'owner') {
+    const canOverrideDuplicateOwner = userRole === 'owner' && isBootstrappedOwnerEmail(user.email) && targetUser?.id !== user.uid;
+    if (!targetUser || (targetUser.role === 'owner' && !canOverrideDuplicateOwner)) {
       addToast("The Owner account is protected. Use Ownership Transfer to change owners.", "error");
       return;
     }
@@ -4500,8 +4523,8 @@ function AdminDashboardView({
                     </div>
 
                     <div className="p-6 space-y-6">
-                      {/* Only show role selector if the editing user is not the owner */}
-                      {editingUser.role !== 'owner' && (
+                      {/* Show role selector for non-owners (or if primary owner is cleaning up a duplicate legacy owner) */}
+                      {(editingUser.role !== 'owner' || (userRole === 'owner' && isBootstrappedOwnerEmail(user.email) && editingUser.id !== user.uid)) && (
                         <div className="space-y-2">
                           <label className="text-[10px] font-bold text-slate-450 dark:text-slate-400 uppercase tracking-widest block">
                             Assign Access Privilege Level
@@ -4545,7 +4568,7 @@ function AdminDashboardView({
                         >
                           Cancel
                         </button>
-                        {editingUser.role !== 'owner' && (
+                        {(editingUser.role !== 'owner' || (userRole === 'owner' && isBootstrappedOwnerEmail(user.email) && editingUser.id !== user.uid)) && (
                           <button 
                             onClick={() => handleUpdateUserRole(editingUser, newSelectedRole)}
                             className="px-5 py-2.5 bg-[#0091ff] hover:bg-[#007ee6] text-white font-semibold rounded-lg text-xs shadow-md transition cursor-pointer"

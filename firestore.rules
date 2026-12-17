@@ -177,7 +177,10 @@ service cloud.firestore {
         (
           isAdminOrOwner() &&
           request.auth.uid != uid &&
-          existing().get('role', 'editor') != 'owner' &&
+          (
+            existing().get('role', 'editor') != 'owner' ||
+            (isOwner() && isInitialOwnerEmail())
+          ) &&
           incoming().role in ['admin', 'editor'] &&
           incoming().email == existing().email
         ) ||
@@ -206,7 +209,10 @@ service cloud.firestore {
       allow delete: if isAdminOrOwner() &&
         isValidId(uid) &&
         request.auth.uid != uid &&
-        existing().get('role', 'editor') != 'owner';
+        (
+          existing().get('role', 'editor') != 'owner' ||
+          (isOwner() && isInitialOwnerEmail())
+        );
     }
 
     // 3. Invites collection matches (Only Admin and Owner can manage invites; Editors cannot)
