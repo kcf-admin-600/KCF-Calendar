@@ -4021,7 +4021,12 @@ function AdminDashboardView({
               token: inv.token,
               password: inv.password || '',
             }))
-          ];
+          ].sort((a: any, b: any) => {
+            const rank = (r: string) => (r === 'owner' ? 0 : r === 'admin' ? 1 : 2);
+            const diff = rank(a.role) - rank(b.role);
+            if (diff !== 0) return diff;
+            return (a.name || '').localeCompare(b.name || '');
+          });
 
           // Filter combined directory
           const filteredMembers = combinedMembers.filter((m: any) => {
@@ -4283,8 +4288,11 @@ function AdminDashboardView({
                                 )}
 
                                 {!canModify && (
-                                  <span className="text-[10px] text-slate-400 italic">
-                                    {isOwner ? 'Owner (Protected)' : isSelf ? 'Current User' : 'Protected'}
+                                  <span
+                                    className="text-[10px] text-slate-400 italic"
+                                    title={isOwner ? 'The Owner account cannot be edited or removed' : isSelf ? 'Currently signed-in session' : ''}
+                                  >
+                                    {isOwner ? 'Owner (Protected)' : isSelf ? 'You (Signed In)' : 'Read Only'}
                                   </span>
                                 )}
                               </div>
