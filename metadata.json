@@ -1,0 +1,8 @@
+{
+  "name": "Remix KCF Global Cloud Calendar",
+  "description": "A database-driven web calendar that synchronizes events from an admin dashboard to all users in real time.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

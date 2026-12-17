@@ -1,0 +1,107 @@
+{
+  "entities": {
+    "Event": {
+      "title": "Event",
+      "description": "An event on the calendar",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "maxLength": 200 },
+        "description": { "type": "string", "maxLength": 10000 },
+        "notes": { "type": "string", "maxLength": 10000 },
+        "startDate": { "type": "string", "format": "date-time" },
+        "endDate": { "type": "string", "format": "date-time" },
+        "date": { "type": "string", "maxLength": 30 },
+        "startTime": { "type": "string", "maxLength": 30 },
+        "endTime": { "type": "string", "maxLength": 30 },
+        "location": { "type": "string", "maxLength": 500 },
+        "locationType": { "type": "string", "enum": ["onsite", "custom", "online"] },
+        "allDay": { "type": "boolean" },
+        "published": { "type": "boolean" },
+        "isPrivate": { "type": "boolean" },
+        "visibility": { "type": "string", "enum": ["public", "private"] },
+        "type": { "type": "string", "enum": ["event", "birthday"] },
+        "color": { "type": "string", "maxLength": 50 },
+        "registrationEnabled": { "type": "boolean" },
+        "registrationLimit": { "type": "number" },
+        "recurrenceGroupId": { "type": "string", "maxLength": 128 },
+        "recurringPattern": { "type": "string", "maxLength": 50 },
+        "recurrenceCount": { "type": "number" },
+        "isInfiniteRecurrence": { "type": "boolean" },
+        "coordinatorName": { "type": "string", "maxLength": 200 },
+        "coordinatorEmail": { "type": "string", "maxLength": 200 },
+        "coordinatorPhone": { "type": "string", "maxLength": 50 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "createdBy": { "type": "string", "maxLength": 200 },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedBy": { "type": "string", "maxLength": 200 }
+      },
+      "required": ["title", "startDate", "endDate", "allDay", "published"]
+    },
+    "Admin": {
+      "title": "Admin",
+      "description": "An authorized administrator or editor",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "maxLength": 200 },
+        "name": { "type": "string", "maxLength": 200 },
+        "photoURL": { "type": "string", "maxLength": 1000 },
+        "role": { "type": "string", "enum": ["owner", "admin", "editor"] },
+        "status": { "type": "string", "maxLength": 50 },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "invitedBy": { "type": "string", "maxLength": 256 },
+        "seededAt": { "type": "string", "format": "date-time" },
+        "assignedAt": { "type": "string", "format": "date-time" },
+        "activeAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email"]
+    },
+    "Invite": {
+      "title": "Invite",
+      "description": "Single-use editor or admin invite links",
+      "type": "object",
+      "properties": {
+        "token": { "type": "string", "maxLength": 256 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "usedAt": { "type": "string", "format": "date-time" },
+        "usedBy": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 200 },
+        "email": { "type": "string", "maxLength": 200 },
+        "password": { "type": "string", "maxLength": 200 },
+        "role": { "type": "string", "enum": ["admin", "editor"] },
+        "notes": { "type": "string", "maxLength": 1000 }
+      },
+      "required": ["token", "createdAt"]
+    },
+    "Registration": {
+      "title": "Registration",
+      "description": "Public user event registration details",
+      "type": "object",
+      "properties": {
+        "eventId": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 200 },
+        "email": { "type": "string", "maxLength": 200 },
+        "phone": { "type": "string", "maxLength": 50 },
+        "registeredAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["eventId", "name", "email", "registeredAt"]
+    }
+  },
+  "firestore": {
+    "/events/{eventId}": {
+      "schema": "Event",
+      "description": "Calendar events managed by admins"
+    },
+    "/admins/{uid}": {
+      "schema": "Admin",
+      "description": "List of admin users who can manage events"
+    },
+    "/invites/{token}": {
+      "schema": "Invite",
+      "description": "Single-use editor invite links"
+    },
+    "/registrations/{registrationId}": {
+      "schema": "Registration",
+      "description": "Public registrations for events"
+    }
+  }
+}

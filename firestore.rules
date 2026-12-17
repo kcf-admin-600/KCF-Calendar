@@ -1,0 +1,197 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net (default deny catch-all)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Reusable Auth Helpers
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isBootstrappedAdmin() {
+      return isSignedIn() &&
+        request.auth.token.email_verified == true &&
+        (
+          request.auth.token.email == 'kokomochristianfellowship@gmail.com' ||
+          request.auth.token.email == 'Kokomochristianfellowship@gmail.com' ||
+          request.auth.token.email == 'lucasfarmer2008@gmail.com' ||
+          request.auth.token.email == 'Lucasfarmer2008@gmail.com'
+        );
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        isBootstrappedAdmin() ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    // Standalone Validation Blueprints
+    function isValidEvent(data) {
+      return data.title is string && data.title.size() > 0 && data.title.size() <= 200 &&
+             (!('description' in data) || (data.description is string && data.description.size() <= 10000)) &&
+             (!('notes' in data) || (data.notes is string && data.notes.size() <= 10000)) &&
+             data.startDate is timestamp &&
+             data.endDate is timestamp &&
+             (!('date' in data) || (data.date is string && data.date.size() <= 30)) &&
+             (!('startTime' in data) || data.startTime == null || (data.startTime is string && data.startTime.size() <= 30)) &&
+             (!('endTime' in data) || data.endTime == null || (data.endTime is string && data.endTime.size() <= 30)) &&
+             (!('allDay' in data) || data.allDay is bool) &&
+             (!('location' in data) || (data.location is string && data.location.size() <= 500)) &&
+             (!('locationType' in data) || (data.locationType is string && data.locationType.size() <= 50)) &&
+             (!('published' in data) || data.published is bool) &&
+             (!('isPrivate' in data) || data.isPrivate is bool) &&
+             (!('visibility' in data) || (data.visibility is string && data.visibility.size() <= 30)) &&
+             (!('type' in data) || (data.type is string && data.type.size() <= 50)) &&
+             (!('color' in data) || (data.color is string && data.color.size() <= 50)) &&
+             (!('registrationEnabled' in data) || data.registrationEnabled is bool) &&
+             (!('registrationLimit' in data) || data.registrationLimit is number) &&
+             (!('recurrenceGroupId' in data) || data.recurrenceGroupId == null || (data.recurrenceGroupId is string && data.recurrenceGroupId.size() <= 128)) &&
+             (!('recurringPattern' in data) || data.recurringPattern == null || (data.recurringPattern is string && data.recurringPattern.size() <= 50)) &&
+             (!('recurrenceCount' in data) || data.recurrenceCount == null || data.recurrenceCount is number) &&
+             (!('isInfiniteRecurrence' in data) || data.isInfiniteRecurrence is bool) &&
+             (!('createdBy' in data) || (data.createdBy is string && data.createdBy.size() <= 200)) &&
+             (!('updatedBy' in data) || (data.updatedBy is string && data.updatedBy.size() <= 200)) &&
+             (!('coordinatorName' in data) || data.coordinatorName == null || (data.coordinatorName is string && data.coordinatorName.size() <= 200)) &&
+             (!('coordinatorEmail' in data) || data.coordinatorEmail == null || (data.coordinatorEmail is string && data.coordinatorEmail.size() <= 200)) &&
+             (!('coordinatorPhone' in data) || data.coordinatorPhone == null || (data.coordinatorPhone is string && data.coordinatorPhone.size() <= 50));
+    }
+
+    function isValidAdmin(data) {
+      return data.email is string && data.email.size() <= 200 &&
+             (!('name' in data) || (data.name is string && data.name.size() <= 200)) &&
+             (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 1000)) &&
+             (!('role' in data) || (data.role is string && data.role in ['owner', 'admin', 'editor'])) &&
+             (!('status' in data) || (data.status is string && data.status.size() <= 50)) &&
+             (!('notes' in data) || (data.notes is string && data.notes.size() <= 1000)) &&
+             (!('invitedBy' in data) || (data.invitedBy is string && data.invitedBy.size() <= 256)) &&
+             (!('seededAt' in data) || data.seededAt is timestamp) &&
+             (!('assignedAt' in data) || data.assignedAt is timestamp) &&
+             (!('activeAt' in data) || data.activeAt is timestamp);
+    }
+
+    function isValidInvite(data) {
+      return data.token is string && data.token.size() <= 256 &&
+             data.createdAt is timestamp &&
+             (!('usedAt' in data) || data.usedAt == null || data.usedAt is timestamp) &&
+             (!('usedBy' in data) || data.usedBy == null || (data.usedBy is string && data.usedBy.size() <= 128)) &&
+             (!('name' in data) || (data.name is string && data.name.size() <= 200)) &&
+             (!('email' in data) || (data.email is string && data.email.size() <= 200)) &&
+             (!('password' in data) || (data.password is string && data.password.size() <= 200)) &&
+             (!('role' in data) || (data.role is string && data.role in ['admin', 'editor'])) &&
+             (!('notes' in data) || (data.notes is string && data.notes.size() <= 1000));
+    }
+
+    function isValidRegistration(data) {
+      return data.eventId is string && data.eventId.size() > 0 && data.eventId.size() <= 128 &&
+             data.name is string && data.name.size() > 0 && data.name.size() <= 200 &&
+             data.email is string && data.email.size() > 0 && data.email.size() <= 200 &&
+             (!('phone' in data) || (data.phone is string && data.phone.size() <= 50)) &&
+             data.registeredAt is timestamp &&
+             data.keys().hasAll(['eventId', 'name', 'email', 'registeredAt']) &&
+             data.keys().hasOnly(['eventId', 'name', 'email', 'phone', 'registeredAt']);
+    }
+
+    // 1. Events collection matches and validation
+    match /events/{eventId} {
+      allow get: if resource.data.published == true || isAdmin();
+      allow list: if resource.data.published == true || isAdmin();
+
+      allow create: if isAdmin() &&
+        isValidId(eventId) &&
+        isValidEvent(incoming()) &&
+        incoming().createdAt == request.time;
+
+      allow update: if isAdmin() &&
+        isValidId(eventId) &&
+        isValidEvent(incoming()) &&
+        incoming().updatedAt == request.time &&
+        incoming().createdAt == existing().createdAt;
+
+      allow delete: if isAdmin() && isValidId(eventId);
+    }
+
+    // 2. Admins collection matches
+    match /admins/{uid} {
+      allow get: if isSignedIn() && (request.auth.uid == uid || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isSignedIn() && isValidId(uid) && isValidAdmin(incoming()) && (
+        isAdmin() ||
+        (isBootstrappedAdmin() && request.auth.uid == uid) ||
+        (
+          request.auth.uid == uid &&
+          'invitedBy' in incoming() &&
+          exists(/databases/$(database)/documents/invites/$(incoming().invitedBy)) &&
+          (
+            get(/databases/$(database)/documents/invites/$(incoming().invitedBy)).data.usedBy == request.auth.uid ||
+            get(/databases/$(database)/documents/invites/$(incoming().invitedBy)).data.email == request.auth.token.email
+          ) &&
+          (
+            !('role' in incoming()) ||
+            incoming().role == get(/databases/$(database)/documents/invites/$(incoming().invitedBy)).data.role ||
+            (!('role' in get(/databases/$(database)/documents/invites/$(incoming().invitedBy)).data) && incoming().role == 'editor')
+          )
+        )
+      );
+
+      allow update: if isSignedIn() && isValidId(uid) && isValidAdmin(incoming()) && (
+        isAdmin() ||
+        (isBootstrappedAdmin() && request.auth.uid == uid)
+      );
+
+      allow delete: if isAdmin() && isValidId(uid);
+    }
+
+    // 3. Invites collection matches
+    match /invites/{token} {
+      allow read: if true;
+      allow delete: if isAdmin();
+      allow create: if isAdmin() &&
+        isValidInvite(incoming()) &&
+        incoming().createdAt == request.time;
+      allow update: if (
+        isAdmin() &&
+        isValidInvite(incoming()) &&
+        incoming().createdAt == existing().createdAt
+      ) || (
+        isSignedIn() &&
+        isValidInvite(incoming()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['usedAt', 'usedBy']) &&
+        incoming().usedAt == request.time &&
+        incoming().usedBy == request.auth.uid &&
+        existing().usedAt == null
+      );
+    }
+
+    // 4. Registrations collection matches and validation
+    match /registrations/{registrationId} {
+      allow read: if true;
+      allow create: if isValidId(registrationId) &&
+        isValidRegistration(incoming()) &&
+        incoming().registeredAt == request.time &&
+        exists(/databases/$(database)/documents/events/$(incoming().eventId));
+      allow update: if isAdmin() &&
+        isValidId(registrationId) &&
+        isValidRegistration(incoming()) &&
+        incoming().registeredAt == existing().registeredAt;
+      allow delete: if isAdmin() && isValidId(registrationId);
+    }
+  }
+}
