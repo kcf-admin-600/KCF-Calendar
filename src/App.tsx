@@ -351,25 +351,40 @@ export default function App() {
     return unsubscribe;
   }, [isAdmin, userRole]);
 
-  // Auto-reconcile legacy duplicate Owner documents so strictly one Owner (kokomochristianfellowship@gmail.com) exists
+  // Auto-reconcile legacy duplicate Owner documents so strictly one Owner exists regardless of who logs in
   const reconciledOwnerIdsRef = useRef<Set<string>>(new Set());
   useEffect(() => {
-    if (!isAdmin || userRole !== 'owner' || !user || !isBootstrappedOwnerEmail(user.email)) return;
-    const duplicateOwners = admins.filter(
-      (a: any) => a.id !== user.uid && a.role === 'owner' && !reconciledOwnerIdsRef.current.has(a.id)
-    );
-    if (duplicateOwners.length === 0) return;
+    if (!isAdmin || userRole !== 'owner' || !user || admins.length === 0) return;
 
-    duplicateOwners.forEach(async (dup: any) => {
-      reconciledOwnerIdsRef.current.add(dup.id);
-      try {
-        await updateDoc(doc(db, 'admins', dup.id), { role: 'admin' });
-        addToast(`Updated ${dup.email || 'user'} to Admin so kokomochristianfellowship@gmail.com is the sole Owner.`, 'info');
-      } catch (err) {
-        reconciledOwnerIdsRef.current.delete(dup.id);
-        console.error('Failed to demote duplicate owner:', err);
+    if (isBootstrappedOwnerEmail(user.email)) {
+      const duplicateOwners = admins.filter(
+        (a: any) => a.id !== user.uid && a.role === 'owner' && !reconciledOwnerIdsRef.current.has(a.id)
+      );
+      duplicateOwners.forEach(async (dup: any) => {
+        reconciledOwnerIdsRef.current.add(dup.id);
+        try {
+          await updateDoc(doc(db, 'admins', dup.id), { role: 'admin' });
+          addToast(`Updated ${dup.email || 'user'} to Admin so kokomochristianfellowship@gmail.com is the sole Owner.`, 'info');
+        } catch (err) {
+          reconciledOwnerIdsRef.current.delete(dup.id);
+          console.error('Failed to demote duplicate owner:', err);
+        }
+      });
+    } else {
+      const anotherOwnerExists = admins.some((a: any) => a.id !== user.uid && a.role === 'owner');
+      if (anotherOwnerExists && !reconciledOwnerIdsRef.current.has(user.uid)) {
+        reconciledOwnerIdsRef.current.add(user.uid);
+        updateDoc(doc(db, 'admins', user.uid), { role: 'admin' })
+          .then(() => {
+            setUserRole('admin');
+            addToast('Role synced to Admin so only one Owner exists.', 'info');
+          })
+          .catch((err) => {
+            reconciledOwnerIdsRef.current.delete(user.uid);
+            console.error('Failed to self-demote duplicate owner:', err);
+          });
       }
-    });
+    }
   }, [isAdmin, userRole, user, admins]);
 
   // Toast trigger helper
@@ -4141,13 +4156,16 @@ function AdminDashboardView({
                       {filteredMembers.map((m: any) => {
                         const isSelf = m.id === user.uid;
                         const isOwner = m.role === 'owner';
+                        const isProtectedOwner = isOwner && (
+                          isBootstrappedOwnerEmail(m.email) || !isBootstrappedOwnerEmail(user.email)
+                        );
                         
                         // Access level controls
-                        // Owner can edit anyone (except themselves)
-                        // Admin can edit editors/admins, but NOT owners
-                        const canModify = !isSelf && (
+                        // The Owner is always protected from Edit Role / Revoke (ownership changes only via Transfer Ownership)
+                        // Admins and Owner can edit/revoke any non-owner (except themselves while signed in)
+                        const canModify = !isSelf && !isProtectedOwner && (
                           userRole === 'owner' || 
-                          (userRole === 'admin' && m.role !== 'owner')
+                          (userRole === 'admin' && !isOwner)
                         );
 
                         return (

@@ -203,6 +203,14 @@ service cloud.firestore {
           incoming().email == existing().email &&
           incoming().diff(existing()).affectedKeys().hasOnly(['role']) &&
           getAfter(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role == 'admin'
+        ) ||
+        (
+          request.auth.uid == uid &&
+          !isInitialOwnerEmail() &&
+          existing().get('role', 'editor') == 'owner' &&
+          incoming().role == 'admin' &&
+          incoming().email == existing().email &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['role'])
         )
       );
 
