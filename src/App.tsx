@@ -13,7 +13,8 @@ import {
   OperationType,
   registerForEvent,
   subscribeToRegistrationsForEvent,
-  subscribeToAllRegistrations
+  subscribeToAllRegistrations,
+  provisionUserAccountInFirebase
 } from './firebase';
 import { onAuthStateChanged, signOut, signInWithEmailAndPassword, createUserWithEmailAndPassword } from 'firebase/auth';
 import { 
@@ -115,6 +116,13 @@ export function isBootstrappedOwnerEmail(email?: string | null): boolean {
   if (!email) return false;
   const lower = email.toLowerCase().trim();
   return lower === 'kokomochristianfellowship@gmail.com' || lower === 'lucasfarmer2008@gmail.com';
+}
+
+export function formatUsernameToEmail(input: string): string {
+  const raw = input.toLowerCase().trim();
+  if (raw.includes('@')) return raw;
+  const sanitized = raw.replace(/\s+/g, '.').replace(/[^a-z0-9._-]/g, '');
+  return `${sanitized || 'user'}@kokomo.local`;
 }
 
 function ChurchLogo({ className = "h-10 w-10" }: { className?: string }) {
@@ -612,7 +620,14 @@ function LoginScreen({ onLoginSuccess, addToast, toasts }: { onLoginSuccess: () 
         onLoginSuccess();
       }
     } catch (e: any) {
-      addToast(e.message || "Sign in failed.", 'error');
+      if (e?.code === 'auth/unauthorized-domain') {
+        addToast(
+          `Domain "${window.location.hostname}" is not authorized in Firebase Auth. Add it in Firebase Console → Authentication → Settings → Authorized domains.`,
+          'error'
+        );
+      } else {
+        addToast(e.message || "Sign in failed.", 'error');
+      }
     } finally {
       setSigningIn(false);
     }
@@ -626,7 +641,7 @@ function LoginScreen({ onLoginSuccess, addToast, toasts }: { onLoginSuccess: () 
     }
     setSigningIn(true);
     const rawEmail = email.toLowerCase().trim();
-    const formattedEmail = rawEmail.includes('@') ? rawEmail : `${rawEmail}@kokomo.local`;
+    const formattedEmail = formatUsernameToEmail(rawEmail);
     const cleanPassword = password.trim();
 
     try {
@@ -879,7 +894,14 @@ function AcceptInviteView({ token, user, addToast, toasts, onAccept }: { token: 
                 try {
                   await signInWithGooglePopup();
                 } catch (err: any) {
-                  addToast(err.message || "Failed to sign in with Google.", "error");
+                  if (err?.code === 'auth/unauthorized-domain') {
+                    addToast(
+                      `Domain "${window.location.hostname}" is not authorized in Firebase Auth. Add it in Firebase Console → Authentication → Settings → Authorized domains.`,
+                      "error"
+                    );
+                  } else {
+                    addToast(err.message || "Failed to sign in with Google.", "error");
+                  }
                 } finally {
                   setSigningIn(false);
                 }
@@ -3440,6 +3462,9 @@ function AdminDashboardView({
   const [inviteNote, setInviteNote] = useState('');
   const [generatedInviteUrl, setGeneratedInviteUrl] = useState<string | null>(null);
   const [generatedInvitePassword, setGeneratedInvitePassword] = useState<string | null>(null);
+  const [createdLoginEmail, setCreatedLoginEmail] = useState<string | null>(null);
+  const [creatingUser, setCreatingUser] = useState(false);
+  const [createUserError, setCreateUserError] = useState<string | null>(null);
 
   // Edit / Role / Transfer States
   const [editingUser, setEditingUser] = useState<any | null>(null);
@@ -3455,12 +3480,22 @@ function AdminDashboardView({
       addToast("You cannot revoke your own admin access!", "error");
       return;
     }
-    if (window.confirm(`Are you sure you want to revoke admin access for ${email}?`)) {
+    if (window.confirm(`Are you sure you want to remove dashboard access for ${email}?`)) {
       try {
         await deleteDoc(doc(db, 'admins', uid));
-        addToast(`Admin access revoked for ${email}`);
+        const cleanEmail = (email || '').toLowerCase().trim();
+        if (cleanEmail) {
+          await deleteDoc(doc(db, 'invites', cleanEmail)).catch(() => {});
+          const invSnap = await getDocs(query(collection(db, 'invites'), where('email', '==', cleanEmail))).catch(() => null);
+          if (invSnap) {
+            for (const d of invSnap.docs) {
+              await deleteDoc(doc(db, 'invites', d.id)).catch(() => {});
+            }
+          }
+        }
+        addToast(`Removed ${email} from Firestore dashboard access.`);
       } catch (err: any) {
-        addToast("Failed to revoke access: " + err.message, "error");
+        addToast("Failed to remove user: " + err.message, "error");
       }
     }
   };
@@ -3482,44 +3517,49 @@ function AdminDashboardView({
     setInviteNote('');
     setGeneratedInviteUrl(null);
     setGeneratedInvitePassword(null);
+    setCreatedLoginEmail(null);
+    setCreateUserError(null);
     setShowInviteModal(true);
   };
 
   const handleCreateCustomInviteSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    setCreateUserError(null);
     if (!inviteName.trim() || !inviteEmail.trim() || !invitePassword.trim()) {
-      addToast("Please fill in all required fields (*).", "error");
+      const msg = "Please fill in all required fields (*).";
+      setCreateUserError(msg);
+      addToast(msg, "error");
       return;
     }
+    setCreatingUser(true);
     try {
-      const emailLower = inviteEmail.toLowerCase().trim();
-      const isEmail = emailLower.includes('@');
-      const formattedEmail = isEmail ? emailLower : `${emailLower}@kokomo.local`;
-      const inviteToken = formattedEmail;
-      await setDoc(doc(db, 'invites', inviteToken), {
-        token: inviteToken,
-        createdAt: serverTimestamp(),
-        usedAt: null,
-        usedBy: null,
+      const formattedEmail = formatUsernameToEmail(inviteEmail);
+      await provisionUserAccountInFirebase({
         name: inviteName.trim(),
         email: formattedEmail,
         password: invitePassword.trim(),
         role: inviteRole,
         notes: inviteNote.trim(),
       });
-      
-      const inviteUrl = `${getPublicAppOrigin()}/#/invite/${encodeURIComponent(inviteToken)}`;
-      setGeneratedInviteUrl(inviteUrl);
+
+      const loginUrl = `${getPublicAppOrigin()}/#/dashboard`;
+      setCreatedLoginEmail(formattedEmail);
+      setGeneratedInviteUrl(loginUrl);
       setGeneratedInvitePassword(invitePassword.trim());
-      addToast("Custom user invite created successfully!", "success");
+      addToast(`User "${inviteName.trim()}" created in Firebase Auth & Firestore!`, "success");
     } catch (err: any) {
-      addToast(err.message || "Failed to generate custom invite.", 'error');
+      const msg = err?.message || "Failed to create user in Firebase.";
+      setCreateUserError(msg);
+      addToast(msg, 'error');
+    } finally {
+      setCreatingUser(false);
     }
   };
 
   const handleUpdateUserRole = async (targetUser: any, newRole: 'admin' | 'editor') => {
     try {
-      const userRef = doc(db, 'admins', targetUser.id);
+      const targetCol = targetUser.isInvite ? 'invites' : 'admins';
+      const userRef = doc(db, targetCol, targetUser.id);
       await updateDoc(userRef, { role: newRole });
       addToast(`Access role for ${targetUser.email} updated to ${newRole}!`, "success");
       setEditingUser(null);
@@ -3956,7 +3996,7 @@ function AdminDashboardView({
                     onClick={handleOpenInviteModal}
                     className="w-full md:w-auto h-11 px-5 flex items-center justify-center gap-2 rounded-xl bg-[#0091ff] text-white hover:bg-[#007ee6] text-xs font-semibold tracking-tight shadow-[0_2px_8px_rgba(0,145,255,0.22)] hover:shadow-[0_4px_12px_rgba(0,145,255,0.32)] transition-all duration-200 active:scale-[0.98] cursor-pointer"
                   >
-                    <UserPlus className="h-4 w-4" /> Invite User
+                    <UserPlus className="h-4 w-4" /> Create User
                   </button>
                 )}
               </div>
@@ -4204,7 +4244,7 @@ function AdminDashboardView({
                     <div className="px-6 py-5 border-b border-slate-100 dark:border-slate-800/80 flex justify-between items-center">
                       <h3 className="font-bold text-slate-900 dark:text-zinc-50 text-sm flex items-center gap-2">
                         <UserPlus className="h-4.5 w-4.5 text-[#0091ff]" />
-                        Invite New Dashboard Member
+                        Create New Dashboard User
                       </h3>
                       <button 
                         onClick={() => setShowInviteModal(false)}
@@ -4221,20 +4261,20 @@ function AdminDashboardView({
                           <div className="h-12 w-12 rounded-full bg-emerald-50 dark:bg-emerald-950/20 text-emerald-600 dark:text-emerald-400 flex items-center justify-center">
                             <CheckCircle className="h-6 w-6" />
                           </div>
-                          <h4 className="font-bold text-slate-900 dark:text-zinc-50 text-sm">Invitation Generated Successfully!</h4>
+                          <h4 className="font-bold text-slate-900 dark:text-zinc-50 text-sm">User Account Created in Firebase!</h4>
                           <p className="text-xs text-slate-500 dark:text-slate-450">
-                            The invite is recorded in the directory. Manually copy the login details below to share with your new member.
+                            This user has been added to Firebase Authentication and Firestore. They can sign in immediately with the credentials below.
                           </p>
                         </div>
 
                         <div className="bg-slate-50 dark:bg-[#111c2a] p-4 rounded-xl border border-slate-200/55 dark:border-slate-800 space-y-3 text-xs">
                           <div className="flex justify-between items-center">
-                            <span className="text-slate-450 font-medium">Invited Name:</span>
+                            <span className="text-slate-450 font-medium">Name:</span>
                             <span className="font-bold text-slate-800 dark:text-zinc-200">{inviteName}</span>
                           </div>
                           <div className="flex justify-between items-center">
-                            <span className="text-slate-450 font-medium">Username / Email:</span>
-                            <span className="font-bold text-slate-800 dark:text-zinc-200 font-mono">{inviteEmail}</span>
+                            <span className="text-slate-450 font-medium">Login Username / Email:</span>
+                            <span className="font-bold text-slate-800 dark:text-zinc-200 font-mono">{createdLoginEmail || inviteEmail}</span>
                           </div>
                           <div className="flex justify-between items-center">
                             <span className="text-slate-450 font-medium">Login Password:</span>
@@ -4247,7 +4287,7 @@ function AdminDashboardView({
                         </div>
 
                         <div className="space-y-1">
-                          <label className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Manual Invitation Link:</label>
+                          <label className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Dashboard Login URL:</label>
                           <div className="flex gap-2">
                             <code className="flex-1 p-2 bg-slate-50 dark:bg-[#111c2a] rounded-lg border border-slate-200/60 dark:border-slate-800 text-slate-600 dark:text-slate-350 font-mono text-[11px] truncate">
                               {generatedInviteUrl}
@@ -4255,7 +4295,7 @@ function AdminDashboardView({
                             <button 
                               onClick={() => {
                                 navigator.clipboard.writeText(generatedInviteUrl);
-                                addToast("Invitation link copied to clipboard!", "success");
+                                addToast("Login link copied to clipboard!", "success");
                               }}
                               className="px-3.5 py-2 bg-[#0091ff] hover:bg-[#007ee6] text-white font-semibold rounded-lg text-xs transition cursor-pointer"
                             >
@@ -4363,23 +4403,32 @@ function AdminDashboardView({
                         <div className="bg-slate-50/70 dark:bg-[#111c2a]/45 p-4 rounded-xl border border-slate-200/40 dark:border-slate-800/65 flex items-start gap-3 text-[11px] text-slate-500 dark:text-slate-450 leading-normal">
                           <Clock className="h-4 w-4 text-slate-400 dark:text-slate-500 mt-0.5 shrink-0" />
                           <span>
-                            No emails will be sent. A link will be provided in the next screen for you to copy and manually send.
+                            This immediately creates the user in Firebase Authentication and grants dashboard access.
                           </span>
                         </div>
+
+                        {createUserError && (
+                          <div className="p-3.5 rounded-xl bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900/50 text-xs text-red-700 dark:text-red-300 flex items-start gap-2.5">
+                            <AlertCircle className="h-4 w-4 text-red-500 shrink-0 mt-0.5" />
+                            <span>{createUserError}</span>
+                          </div>
+                        )}
 
                         <div className="pt-3 border-t border-slate-100 dark:border-slate-800/85 flex justify-end gap-2.5">
                           <button 
                             type="button"
+                            disabled={creatingUser}
                             onClick={() => setShowInviteModal(false)}
-                            className="px-5 py-2.5 border border-slate-250/70 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-[#162231] text-xs font-semibold rounded-lg text-slate-600 dark:text-slate-300 transition cursor-pointer"
+                            className="px-5 py-2.5 border border-slate-250/70 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-[#162231] text-xs font-semibold rounded-lg text-slate-600 dark:text-slate-300 transition cursor-pointer disabled:opacity-50"
                           >
                             Cancel
                           </button>
                           <button 
                             type="submit"
-                            className="px-5 py-2.5 bg-[#0091ff] hover:bg-[#007ee6] text-white font-semibold rounded-lg text-xs shadow-md transition cursor-pointer"
+                            disabled={creatingUser}
+                            className="px-5 py-2.5 bg-[#0091ff] hover:bg-[#007ee6] text-white font-semibold rounded-lg text-xs shadow-md transition cursor-pointer disabled:opacity-50"
                           >
-                            Create & Get Link
+                            {creatingUser ? "Creating User..." : "Create User Account"}
                           </button>
                         </div>
                       </form>

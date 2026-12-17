@@ -1,7 +1,16 @@
-import { initializeApp } from 'firebase/app';
-import { getAuth, GoogleAuthProvider, signInWithPopup } from 'firebase/auth';
+import { initializeApp, deleteApp } from 'firebase/app';
+import {
+  getAuth,
+  GoogleAuthProvider,
+  signInWithPopup,
+  createUserWithEmailAndPassword,
+  signInWithEmailAndPassword,
+  signOut,
+  updateProfile
+} from 'firebase/auth';
 import { 
   initializeFirestore,
+  getFirestore,
   persistentLocalCache,
   persistentMultipleTabManager,
   collection, 
@@ -24,12 +33,19 @@ import firebaseConfig from '../firebase-applet-config.json';
 // Initialize Firebase
 const app = initializeApp(firebaseConfig);
 
-// Initialize Firestore with local persistent caching for instant loading
-export const db = initializeFirestore(app, {
-  localCache: persistentLocalCache({
-    tabManager: persistentMultipleTabManager(),
-  })
-}, firebaseConfig.firestoreDatabaseId);
+// Initialize Firestore with local persistent caching for instant loading, falling back if storage is restricted
+export const db = (() => {
+  try {
+    return initializeFirestore(app, {
+      localCache: persistentLocalCache({
+        tabManager: persistentMultipleTabManager(),
+      })
+    }, firebaseConfig.firestoreDatabaseId);
+  } catch (err) {
+    console.warn('Falling back to default Firestore instance:', err);
+    return getFirestore(app, firebaseConfig.firestoreDatabaseId);
+  }
+})();
 
 export const auth = getAuth(app);
 
@@ -441,5 +457,76 @@ export function subscribeToAllRegistrations(callback: (regs: any[]) => void) {
   }, (error) => {
     handleFirestoreError(error, OperationType.LIST, 'registrations');
   });
+}
+
+/**
+ * Provision a new dashboard user immediately in Firebase Auth + Firestore `admins`
+ * using a secondary FirebaseApp so the current admin stays signed in.
+ */
+export async function provisionUserAccountInFirebase(params: {
+  name: string;
+  email: string;
+  password: string;
+  role: 'admin' | 'editor';
+  notes?: string;
+}) {
+  const cleanEmail = params.email.toLowerCase().trim();
+  const cleanName = params.name.trim();
+  const cleanPassword = params.password.trim();
+  const secondaryAppName = `user-provision-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  const secondaryApp = initializeApp(firebaseConfig, secondaryAppName);
+  const secondaryAuth = getAuth(secondaryApp);
+
+  try {
+    let uid: string;
+    try {
+      const cred = await createUserWithEmailAndPassword(secondaryAuth, cleanEmail, cleanPassword);
+      uid = cred.user.uid;
+      if (cleanName) {
+        await updateProfile(cred.user, { displayName: cleanName }).catch(() => {});
+      }
+    } catch (authErr: any) {
+      if (authErr?.code === 'auth/email-already-in-use') {
+        try {
+          const existingCred = await signInWithEmailAndPassword(secondaryAuth, cleanEmail, cleanPassword);
+          uid = existingCred.user.uid;
+        } catch (signInErr: any) {
+          throw new Error(
+            `An account for "${cleanEmail}" already exists in Firebase Authentication with a different password or sign-in method.`
+          );
+        }
+      } else if (authErr?.code === 'auth/operation-not-allowed') {
+        throw new Error(
+          "Email/Password sign-in is not enabled in Firebase Console. Go to Authentication → Sign-in method and enable Email/Password first."
+        );
+      } else if (authErr?.code === 'auth/weak-password') {
+        throw new Error("Password must be at least 6 characters long for Firebase Authentication.");
+      } else {
+        throw authErr;
+      }
+    }
+
+    try {
+      await setDoc(doc(db, 'admins', uid), {
+        email: cleanEmail,
+        name: cleanName || cleanEmail.split('@')[0],
+        photoURL: '',
+        role: params.role,
+        status: 'Active',
+        notes: (params.notes || '').trim(),
+        assignedAt: serverTimestamp(),
+      });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `admins/${uid}`);
+    }
+
+    // Remove any stale pending invite for this email so it isn't duplicated in the directory
+    await deleteDoc(doc(db, 'invites', cleanEmail)).catch(() => {});
+
+    return { uid, email: cleanEmail };
+  } finally {
+    await signOut(secondaryAuth).catch(() => {});
+    await deleteApp(secondaryApp).catch(() => {});
+  }
 }
 
