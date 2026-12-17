@@ -29,7 +29,8 @@ import {
   getDoc,
   query,
   where,
-  getDocs
+  getDocs,
+  writeBatch
 } from 'firebase/firestore';
 import { 
   Calendar as CalendarIcon, 
@@ -115,7 +116,7 @@ export function isEventPublic(ev: any): boolean {
 export function isBootstrappedOwnerEmail(email?: string | null): boolean {
   if (!email) return false;
   const lower = email.toLowerCase().trim();
-  return lower === 'kokomochristianfellowship@gmail.com' || lower === 'lucasfarmer2008@gmail.com';
+  return lower === 'kokomochristianfellowship@gmail.com';
 }
 
 export function formatUsernameToEmail(input: string): string {
@@ -228,14 +229,16 @@ export default function App() {
           const adminDocSnap = await getDoc(adminDocRef);
           if (adminDocSnap.exists()) {
             const data = adminDocSnap.data();
-            const role = data.role || (isBootstrappedOwnerEmail(currentUser.email) ? 'owner' : 'admin');
+            const role = (data.role === 'owner' || data.role === 'admin' || data.role === 'editor')
+              ? data.role
+              : (isBootstrappedOwnerEmail(currentUser.email) ? 'owner' : 'editor');
             setUserRole(role);
             setIsAdmin(true);
             
             // Periodically refresh/update activeAt field for user activity tracking
             await updateDoc(adminDocRef, { activeAt: serverTimestamp() }).catch(() => {});
           } else {
-            // Check if bootstrapped email fallback
+            // Check if initial owner email fallback
             if (isBootstrappedOwnerEmail(currentUser.email)) {
               setUserRole('owner');
               setIsAdmin(true);
@@ -306,9 +309,9 @@ export default function App() {
     };
   }, [isAdmin]);
 
-  // Live Subscription to active Invite URLs for Admin Dashboards
+  // Live Subscription to active Invite URLs for Admin & Owner Dashboards only
   useEffect(() => {
-    if (!isAdmin) {
+    if (!isAdmin || !userRole || userRole === 'editor') {
       setInvites([]);
       return;
     }
@@ -325,11 +328,11 @@ export default function App() {
     });
 
     return unsubscribe;
-  }, [isAdmin]);
+  }, [isAdmin, userRole]);
 
-  // Live Subscription to authorized admin users
+  // Live Subscription to authorized users for Admin & Owner Dashboards only
   useEffect(() => {
-    if (!isAdmin) {
+    if (!isAdmin || !userRole || userRole === 'editor') {
       setAdmins([]);
       return;
     }
@@ -346,7 +349,7 @@ export default function App() {
     });
 
     return unsubscribe;
-  }, [isAdmin]);
+  }, [isAdmin, userRole]);
 
   // Toast trigger helper
   const addToast = (title: string, type: 'success' | 'error' | 'info' = 'success') => {
@@ -840,7 +843,7 @@ function AcceptInviteView({ token, user, addToast, toasts, onAccept }: { token: 
           if (invData.usedAt) {
             throw new Error("This invite link has already been used.");
           }
-          role = invData.role || 'editor';
+          role = invData.role === 'admin' ? 'admin' : 'editor';
           name = invData.name || '';
         } else {
           throw new Error("Invalid invite link.");
@@ -856,7 +859,7 @@ function AcceptInviteView({ token, user, addToast, toasts, onAccept }: { token: 
         const adminDocRef = doc(db, 'admins', auth.currentUser.uid);
         await setDoc(adminDocRef, {
           email: auth.currentUser.email?.toLowerCase() || '',
-          invitedBy: token,
+          invitedBy: decodedToken,
           assignedAt: serverTimestamp(),
           role: role,
           name: name || auth.currentUser.displayName || auth.currentUser.email?.split('@')[0] || 'Authorized User',
@@ -3363,7 +3366,7 @@ function AdminDashboardView({
   setCopiedEvent,
   onCopyEvent
 }: any) {
-  const [activeTab, setActiveTab] = useState<'events' | 'users'>(initialTab);
+  const [activeTab, setActiveTab] = useState<'events' | 'users'>(userRole === 'editor' ? 'events' : initialTab);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [search, setSearch] = useState('');
   const [eventSortBy, setEventSortBy] = useState<'created-desc' | 'created-asc' | 'date-desc' | 'date-asc' | 'title-asc' | 'title-desc'>('created-desc');
@@ -3474,12 +3477,21 @@ function AdminDashboardView({
   const [transferTargetEmail, setTransferTargetEmail] = useState('');
 
   useEffect(() => {
-    setActiveTab(initialTab);
-  }, [initialTab]);
+    setActiveTab(userRole === 'editor' ? 'events' : initialTab);
+  }, [initialTab, userRole]);
 
   const handleRevokeUser = async (uid: string, email: string) => {
+    if (userRole !== 'owner' && userRole !== 'admin') {
+      addToast("Only Admins and the Owner can remove users.", "error");
+      return;
+    }
     if (uid === user.uid) {
-      addToast("You cannot revoke your own admin access!", "error");
+      addToast("You cannot revoke your own access!", "error");
+      return;
+    }
+    const targetAdmin = admins.find((a: any) => a.id === uid);
+    if (targetAdmin?.role === 'owner') {
+      addToast("The Owner account is protected and cannot be removed.", "error");
       return;
     }
     if (window.confirm(`Are you sure you want to remove dashboard access for ${email}?`)) {
@@ -3527,6 +3539,12 @@ function AdminDashboardView({
   const handleCreateCustomInviteSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setCreateUserError(null);
+    if (userRole !== 'owner' && userRole !== 'admin') {
+      const msg = "Only Admins and the Owner can create users.";
+      setCreateUserError(msg);
+      addToast(msg, "error");
+      return;
+    }
     if (!inviteName.trim() || !inviteEmail.trim() || !invitePassword.trim()) {
       const msg = "Please fill in all required fields (*).";
       setCreateUserError(msg);
@@ -3559,11 +3577,24 @@ function AdminDashboardView({
   };
 
   const handleUpdateUserRole = async (targetUser: any, newRole: 'admin' | 'editor') => {
+    if (userRole !== 'owner' && userRole !== 'admin') {
+      addToast("Only Admins and the Owner can edit user permissions.", "error");
+      return;
+    }
+    if (!targetUser || targetUser.role === 'owner') {
+      addToast("The Owner account is protected. Use Ownership Transfer to change owners.", "error");
+      return;
+    }
+    if (targetUser.id === user.uid) {
+      addToast("You cannot change your own role here.", "error");
+      return;
+    }
+    const safeRole: 'admin' | 'editor' = newRole === 'admin' ? 'admin' : 'editor';
     try {
       const targetCol = targetUser.isInvite ? 'invites' : 'admins';
       const userRef = doc(db, targetCol, targetUser.id);
-      await updateDoc(userRef, { role: newRole });
-      addToast(`Access role for ${targetUser.email} updated to ${newRole}!`, "success");
+      await updateDoc(userRef, { role: safeRole });
+      addToast(`Access role for ${targetUser.email} updated to ${safeRole}!`, "success");
       setEditingUser(null);
     } catch (err: any) {
       addToast("Failed to update role: " + err.message, "error");
@@ -3573,27 +3604,37 @@ function AdminDashboardView({
   const handleTransferOwnershipSubmit = async (targetUser: any) => {
     if (!targetUser || !targetUser.email) return;
     
-    // Safety check: only owners can transfer ownership
+    // Safety check: only the single Owner can transfer ownership to another active user
     if (userRole !== 'owner') {
       addToast("Only the Owner can transfer ownership!", "error");
+      return;
+    }
+    if (targetUser.isInvite) {
+      addToast("Ownership can only be transferred to an active registered user.", "error");
+      return;
+    }
+    if (targetUser.id === user.uid || targetUser.role === 'owner') {
+      addToast("Select another active user to transfer ownership to.", "error");
       return;
     }
 
     if (window.confirm(`CRITICAL WARNING:\n\nAre you sure you want to transfer total ownership to ${targetUser.email}?\n\nOnce complete, you will be demoted to an Admin and lose the ability to transfer ownership.`)) {
       try {
-        // Demote current owner to admin, and promote target to owner
+        // Atomic batch: demote current owner to admin and promote target user to owner simultaneously
+        const batch = writeBatch(db);
         const currentOwnerRef = doc(db, 'admins', user.uid);
         const targetUserRef = doc(db, 'admins', targetUser.id);
         
-        await updateDoc(currentOwnerRef, { role: 'admin' });
-        await updateDoc(targetUserRef, { role: 'owner' });
+        batch.update(currentOwnerRef, { role: 'admin', transferredTo: targetUser.id });
+        batch.update(targetUserRef, { role: 'owner' });
+        await batch.commit();
         
         addToast(`Ownership successfully transferred to ${targetUser.email}! You are now an Administrator.`, "success");
         setEditingUser(null);
-        // Let the route refresh
+        // Refresh session role state cleanly
         setTimeout(() => {
           window.location.reload();
-        }, 1500);
+        }, 1200);
       } catch (err: any) {
         addToast("Failed to transfer ownership: " + err.message, "error");
       }
@@ -3936,7 +3977,7 @@ function AdminDashboardView({
               isInvite: false,
               name: adm.name || (adm.email && adm.email.split('@')[0]) || 'Authorized User',
               email: adm.email || 'No Email',
-              role: adm.role || (isBootstrappedOwnerEmail(adm.email) ? 'owner' : 'admin'),
+              role: adm.role || (isBootstrappedOwnerEmail(adm.email) ? 'owner' : 'editor'),
               status: 'Active',
               photoURL: adm.photoURL || '',
               invitedAt: adm.assignedAt || adm.seededAt || null,
@@ -4219,7 +4260,9 @@ function AdminDashboardView({
                                 )}
 
                                 {!canModify && (
-                                  <span className="text-[10px] text-slate-400 italic">Protected</span>
+                                  <span className="text-[10px] text-slate-400 italic">
+                                    {isOwner ? 'Owner (Protected)' : isSelf ? 'Current User' : 'Protected'}
+                                  </span>
                                 )}
                               </div>
                             </td>
@@ -4382,8 +4425,8 @@ function AdminDashboardView({
                             onChange={e => setInviteRole(e.target.value as any)}
                             className="w-full px-3.5 h-11 border rounded-lg bg-slate-50/50 dark:bg-[#111c2a] border-slate-200/60 dark:border-slate-800 outline-none text-xs text-slate-850 dark:text-white focus:bg-white focus:border-[#0091ff] focus:ring-2 focus:ring-[#0091ff]/15 transition cursor-pointer"
                           >
-                            <option value="editor">Editor (Can create and edit calendar events)</option>
-                            <option value="admin">Admin (Can invite users, manage permissions, edit calendar)</option>
+                            <option value="editor">Editor — Edit calendar & print only (cannot manage users)</option>
+                            <option value="admin">Admin — Edit calendar, print & manage users (except Owner)</option>
                           </select>
                         </div>
 
@@ -4468,8 +4511,8 @@ function AdminDashboardView({
                             onChange={e => setNewSelectedRole(e.target.value as any)}
                             className="w-full px-3 h-10 border rounded-lg bg-slate-50/50 dark:bg-[#111c2a] border-slate-200/60 dark:border-slate-800 outline-none text-xs text-slate-800 dark:text-white focus:bg-white focus:border-[#0091ff]/85 transition cursor-pointer"
                           >
-                            <option value="editor">Editor (Can only edit/create calendar events)</option>
-                            <option value="admin">Administrator (Can invite users & manage roles)</option>
+                            <option value="editor">Editor — Edit calendar & print only (cannot manage users)</option>
+                            <option value="admin">Admin — Edit calendar, print & manage users (except Owner)</option>
                           </select>
                         </div>
                       )}

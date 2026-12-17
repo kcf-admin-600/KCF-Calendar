@@ -49,6 +49,7 @@
         "status": { "type": "string", "maxLength": 50 },
         "notes": { "type": "string", "maxLength": 1000 },
         "invitedBy": { "type": "string", "maxLength": 256 },
+        "transferredTo": { "type": "string", "maxLength": 128 },
         "seededAt": { "type": "string", "format": "date-time" },
         "assignedAt": { "type": "string", "format": "date-time" },
         "activeAt": { "type": "string", "format": "date-time" }

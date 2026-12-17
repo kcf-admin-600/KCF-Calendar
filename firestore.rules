@@ -20,22 +20,33 @@ service cloud.firestore {
       return request.auth != null;
     }
 
-    function isBootstrappedAdmin() {
+    function isActiveMember() {
+      return isSignedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+    }
+
+    function callerRole() {
+      return get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.get('role', 'editor');
+    }
+
+    function isInitialOwnerEmail() {
       return isSignedIn() &&
         request.auth.token.email_verified == true &&
         (
           request.auth.token.email == 'kokomochristianfellowship@gmail.com' ||
-          request.auth.token.email == 'Kokomochristianfellowship@gmail.com' ||
-          request.auth.token.email == 'lucasfarmer2008@gmail.com' ||
-          request.auth.token.email == 'Lucasfarmer2008@gmail.com'
+          request.auth.token.email == 'Kokomochristianfellowship@gmail.com'
         );
     }
 
-    function isAdmin() {
-      return isSignedIn() && (
-        isBootstrappedAdmin() ||
-        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
-      );
+    function isOwner() {
+      return isActiveMember() && callerRole() == 'owner';
+    }
+
+    function isAdminOrOwner() {
+      return isActiveMember() && callerRole() in ['owner', 'admin'];
+    }
+
+    function isCalendarEditor() {
+      return isActiveMember() && callerRole() in ['owner', 'admin', 'editor'];
     }
 
     function isValidId(id) {
@@ -81,6 +92,7 @@ service cloud.firestore {
              (!('status' in data) || (data.status is string && data.status.size() <= 50)) &&
              (!('notes' in data) || (data.notes is string && data.notes.size() <= 1000)) &&
              (!('invitedBy' in data) || (data.invitedBy is string && data.invitedBy.size() <= 256)) &&
+             (!('transferredTo' in data) || data.transferredTo == null || (data.transferredTo is string && data.transferredTo.size() <= 128)) &&
              (!('seededAt' in data) || data.seededAt is timestamp) &&
              (!('assignedAt' in data) || data.assignedAt is timestamp) &&
              (!('activeAt' in data) || data.activeAt is timestamp);
@@ -108,33 +120,33 @@ service cloud.firestore {
              data.keys().hasOnly(['eventId', 'name', 'email', 'phone', 'registeredAt']);
     }
 
-    // 1. Events collection matches and validation
+    // 1. Events collection matches and validation (Owner, Admin, and Editor can manage calendar events)
     match /events/{eventId} {
-      allow get: if resource.data.published == true || isAdmin();
-      allow list: if resource.data.published == true || isAdmin();
+      allow get: if resource.data.published == true || isCalendarEditor();
+      allow list: if resource.data.published == true || isCalendarEditor();
 
-      allow create: if isAdmin() &&
+      allow create: if isCalendarEditor() &&
         isValidId(eventId) &&
         isValidEvent(incoming()) &&
         incoming().createdAt == request.time;
 
-      allow update: if isAdmin() &&
+      allow update: if isCalendarEditor() &&
         isValidId(eventId) &&
         isValidEvent(incoming()) &&
         incoming().updatedAt == request.time &&
         incoming().createdAt == existing().createdAt;
 
-      allow delete: if isAdmin() && isValidId(eventId);
+      allow delete: if isCalendarEditor() && isValidId(eventId);
     }
 
-    // 2. Admins collection matches
+    // 2. Admins collection matches (Strict 3-tier RBAC: Owner > Admin > Editor; single protected Owner)
     match /admins/{uid} {
-      allow get: if isSignedIn() && (request.auth.uid == uid || isAdmin());
-      allow list: if isAdmin();
+      allow get: if isSignedIn() && (request.auth.uid == uid || isAdminOrOwner());
+      allow list: if isAdminOrOwner();
 
       allow create: if isSignedIn() && isValidId(uid) && isValidAdmin(incoming()) && (
-        isAdmin() ||
-        (isBootstrappedAdmin() && request.auth.uid == uid) ||
+        (isAdminOrOwner() && incoming().role in ['admin', 'editor']) ||
+        (isInitialOwnerEmail() && request.auth.uid == uid && !exists(/databases/$(database)/documents/admins/$(uid)) && incoming().role == 'owner') ||
         (
           request.auth.uid == uid &&
           'invitedBy' in incoming() &&
@@ -144,32 +156,72 @@ service cloud.firestore {
             get(/databases/$(database)/documents/invites/$(incoming().invitedBy)).data.email == request.auth.token.email
           ) &&
           (
-            !('role' in incoming()) ||
-            incoming().role == get(/databases/$(database)/documents/invites/$(incoming().invitedBy)).data.role ||
-            (!('role' in get(/databases/$(database)/documents/invites/$(incoming().invitedBy)).data) && incoming().role == 'editor')
+            (!('role' in incoming()) || incoming().role in ['admin', 'editor']) &&
+            (
+              !('role' in incoming()) ||
+              incoming().role == get(/databases/$(database)/documents/invites/$(incoming().invitedBy)).data.role ||
+              (!('role' in get(/databases/$(database)/documents/invites/$(incoming().invitedBy)).data) && incoming().role == 'editor')
+            )
           )
         )
       );
 
       allow update: if isSignedIn() && isValidId(uid) && isValidAdmin(incoming()) && (
-        isAdmin() ||
-        (isBootstrappedAdmin() && request.auth.uid == uid)
+        (
+          request.auth.uid == uid &&
+          isActiveMember() &&
+          incoming().get('role', 'editor') == existing().get('role', 'editor') &&
+          incoming().email == existing().email &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['activeAt', 'name', 'photoURL'])
+        ) ||
+        (
+          isAdminOrOwner() &&
+          request.auth.uid != uid &&
+          existing().get('role', 'editor') != 'owner' &&
+          incoming().role in ['admin', 'editor'] &&
+          incoming().email == existing().email
+        ) ||
+        (
+          isOwner() &&
+          request.auth.uid == uid &&
+          existing().get('role', 'editor') == 'owner' &&
+          incoming().role == 'admin' &&
+          incoming().email == existing().email &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['role', 'transferredTo']) &&
+          incoming().transferredTo is string &&
+          incoming().transferredTo != request.auth.uid &&
+          getAfter(/databases/$(database)/documents/admins/$(incoming().transferredTo)).data.role == 'owner'
+        ) ||
+        (
+          isOwner() &&
+          request.auth.uid != uid &&
+          existing().get('role', 'editor') != 'owner' &&
+          incoming().role == 'owner' &&
+          incoming().email == existing().email &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['role']) &&
+          getAfter(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role == 'admin'
+        )
       );
 
-      allow delete: if isAdmin() && isValidId(uid);
+      allow delete: if isAdminOrOwner() &&
+        isValidId(uid) &&
+        request.auth.uid != uid &&
+        existing().get('role', 'editor') != 'owner';
     }
 
-    // 3. Invites collection matches
+    // 3. Invites collection matches (Only Admin and Owner can manage invites; Editors cannot)
     match /invites/{token} {
       allow read: if true;
-      allow delete: if isAdmin();
-      allow create: if isAdmin() &&
+      allow delete: if isAdminOrOwner();
+      allow create: if isAdminOrOwner() &&
         isValidInvite(incoming()) &&
-        incoming().createdAt == request.time;
+        incoming().createdAt == request.time &&
+        (!('role' in incoming()) || incoming().role in ['admin', 'editor']);
       allow update: if (
-        isAdmin() &&
+        isAdminOrOwner() &&
         isValidInvite(incoming()) &&
-        incoming().createdAt == existing().createdAt
+        incoming().createdAt == existing().createdAt &&
+        (!('role' in incoming()) || incoming().role in ['admin', 'editor'])
       ) || (
         isSignedIn() &&
         isValidInvite(incoming()) &&
@@ -187,11 +239,11 @@ service cloud.firestore {
         isValidRegistration(incoming()) &&
         incoming().registeredAt == request.time &&
         exists(/databases/$(database)/documents/events/$(incoming().eventId));
-      allow update: if isAdmin() &&
+      allow update: if isCalendarEditor() &&
         isValidId(registrationId) &&
         isValidRegistration(incoming()) &&
         incoming().registeredAt == existing().registeredAt;
-      allow delete: if isAdmin() && isValidId(registrationId);
+      allow delete: if isCalendarEditor() && isValidId(registrationId);
     }
   }
 }

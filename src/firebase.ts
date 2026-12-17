@@ -284,56 +284,54 @@ export async function deleteEvent(id: string) {
 // ── Role check and Admin user seeding helper ──
 
 /**
- * Check if current user is an admin by looking up the "admins" collection.
- * When the bootsrapped admin (email: lucasfarmer2008@gmail.com) logs in,
- * we automatically register them as an admin in Firestore so the rule 'exists(/databases/$(database)/documents/admins/$(uid))' passes.
- * If another user logs in, check if they have a pending invite with their Google email,
- * and if so, auto-provision their admin document and mark the invite as used.
+ * Check if current user is an authorized calendar user by looking up the "admins" collection.
+ * Existing profiles are returned untouched so transferred ownership is never overwritten.
+ * Only the initial owner (kokomochristianfellowship@gmail.com) is auto-seeded on first login
+ * if no admin profile exists yet.
  */
 export async function setupAdminProfileIfRequired(user: any) {
   if (!user) return false;
   
-  const emailLower = user.email?.toLowerCase();
+  const emailLower = user.email?.toLowerCase().trim();
   if (!emailLower) return false;
 
-  const isBootstrappedAdmin =
-    emailLower === 'kokomochristianfellowship@gmail.com' ||
-    emailLower === 'lucasfarmer2008@gmail.com';
   const adminDocRef = doc(db, 'admins', user.uid);
-  
-  if (isBootstrappedAdmin) {
+
+  // 1. Always check if the user already has a profile first so existing roles (including post-transfer 'admin') are never overwritten.
+  let adminSnap: any = null;
+  try {
+    adminSnap = await getDocFromServer(adminDocRef);
+    if (adminSnap.exists()) {
+      return true;
+    }
+  } catch (e) {
+    // Ignore transient errors and continue checking fallback paths
+  }
+
+  // 2. Only bootstrap kokomochristianfellowship@gmail.com as initial owner if no profile exists yet
+  const isInitialOwner = emailLower === 'kokomochristianfellowship@gmail.com';
+  if (isInitialOwner && (!adminSnap || !adminSnap.exists())) {
     try {
       await setDoc(adminDocRef, {
         email: emailLower,
-        name: user.displayName || (emailLower === 'kokomochristianfellowship@gmail.com' ? 'KCF Admin' : 'Lucas Farmer'),
+        name: user.displayName || 'KCF Owner',
         photoURL: user.photoURL || '',
         role: 'owner',
         status: 'Active',
         seededAt: serverTimestamp()
-      }, { merge: true });
+      });
       return true;
     } catch (e) {
-      console.warn('Seeding admin document failed (User might not have write access yet or DB syncing items): ', e);
+      console.warn('Seeding initial owner document skipped or failed:', e);
     }
-    return true;
   }
 
-  // If not bootstrapped owner, check if the admin doc already exists
-  try {
-    const adminSnap = await getDocFromServer(adminDocRef).catch(() => null);
-    if (adminSnap && adminSnap.exists()) {
-      return true;
-    }
-  } catch (e) {
-    // Ignore error
-  }
-
-  // Check if they have an active pending invite matching their Google email
+  // 3. Check if they have an active pending invite matching their Google email
   try {
     let pendingInvite: any = null;
     let inviteDocId: string | null = null;
 
-    // 1. Check direct email-based invite document first (most robust & matches our security rules)
+    // Direct email-based invite document first
     try {
       const directInviteRef = doc(db, 'invites', emailLower);
       const directInviteSnap = await getDocFromServer(directInviteRef);
@@ -348,7 +346,7 @@ export async function setupAdminProfileIfRequired(user: any) {
       // Ignore and fall back to query
     }
 
-    // 2. Query fallback (for token-based or manual invites created earlier)
+    // Query fallback (for token-based or manual invites)
     if (!pendingInvite) {
       const invitesCol = collection(db, 'invites');
       const q = query(invitesCol, where('email', '==', emailLower));
@@ -365,22 +363,21 @@ export async function setupAdminProfileIfRequired(user: any) {
     }
 
     if (pendingInvite && inviteDocId) {
-      // 1. Try marking the invite as used (allows rule validation, but proceed even if it fails due to rule updates)
       try {
         await updateDoc(doc(db, 'invites', inviteDocId), {
           usedAt: serverTimestamp(),
           usedBy: user.uid
         });
       } catch (err) {
-        console.warn('Could not update invite document usedBy/usedAt (Continuing with admin creation anyway):', err);
+        console.warn('Could not update invite document usedBy/usedAt:', err);
       }
 
-      // 2. Provision admin profile!
+      const assignedRole = pendingInvite.role === 'admin' ? 'admin' : 'editor';
       await setDoc(adminDocRef, {
         email: emailLower,
         name: user.displayName || pendingInvite.name || emailLower.split('@')[0],
         photoURL: user.photoURL || '',
-        role: pendingInvite.role || 'editor',
+        role: assignedRole,
         status: 'Active',
         invitedBy: inviteDocId,
         assignedAt: serverTimestamp(),
