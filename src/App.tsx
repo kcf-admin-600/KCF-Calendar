@@ -144,11 +144,13 @@ function ChurchLogo({ className = "h-10 w-10" }: { className?: string }) {
 }
 
 function getPublicAppOrigin() {
-  const origin = window.location.origin;
-  if (origin.includes('ais-dev-')) {
-    return origin.replace('ais-dev-', 'ais-pre-');
-  }
-  return origin;
+  const origin = window.location.origin.includes('ais-dev-')
+    ? window.location.origin.replace('ais-dev-', 'ais-pre-')
+    : window.location.origin;
+  const pathname = (window.location.pathname || '/')
+    .replace(/\/index\.html$/i, '')
+    .replace(/\/+$/, '');
+  return `${origin}${pathname}`;
 }
 
 export default function App() {
@@ -3682,7 +3684,7 @@ function AdminDashboardView({
   };
 
   const getInviteUrlString = (token: string) => {
-    return `${getPublicAppOrigin()}/#/invite/${token}`;
+    return `${getPublicAppOrigin()}/#/invite/${encodeURIComponent(token)}`;
   };
 
   return (
@@ -4176,7 +4178,7 @@ function AdminDashboardView({
                                 {m.isInvite && (
                                   <button 
                                     onClick={() => {
-                                      const invUrl = `${getPublicAppOrigin()}/#/invite/${m.token}`;
+                                      const invUrl = `${getPublicAppOrigin()}/#/invite/${encodeURIComponent(m.token)}`;
                                       navigator.clipboard.writeText(invUrl);
                                       addToast("Invite Link copied to clipboard!", "success");
                                     }}
